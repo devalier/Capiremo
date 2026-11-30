@@ -543,3 +543,20 @@ test('admin: caregiver chooses apps and labels for the bottom two buttons', asyn
   assert.equal(await page.getByRole('button', { name: 'Netflix', exact: true }).count(), 0);
   await ctx.close();
 });
+
+test('admin: text-to-speech toggle is near the top of Admin', async () => {
+  const { ctx, page } = await phone();
+  await page.getByRole('button', { name: 'Admin', exact: true }).click();
+  await page.getByLabel('Code').fill('2468');
+  const tts = page.getByLabel('Text-to-speech: read screen changes aloud');
+  const box = await tts.boundingBox();
+  assert.ok(box && box.y + box.height <= 844, 'visible without scrolling');
+  await tts.check();
+  await btn(page, 'Done').click();
+  await page.reload();
+  await page.getByRole('button', { name: 'Admin', exact: true }).click();
+  await page.getByLabel('Code').fill('2468');
+  assert.ok(await page.getByLabel('Text-to-speech: read screen changes aloud').isChecked(), 'persists');
+  await page.screenshot({ path: `${SHOTS}admin-top.png` });
+  await ctx.close();
+});

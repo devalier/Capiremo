@@ -83,6 +83,27 @@ export function Caregiver(p: Props) {
         <span className="cg-dim">{p.trainingCount} confirmed recording{p.trainingCount === 1 ? '' : 's'}</span>
       </button>
 
+      <Section title="Speech, sound and language">
+        <label className="cg-field">
+          Button labels
+          <select
+            value={p.settings.labels}
+            onChange={(e) => p.onSettings({ ...p.settings, labels: e.target.value as Settings['labels'] })}
+          >
+            <option value="en">English</option>
+            <option value="it">Italiano</option>
+            <option value="both">English + Italiano</option>
+          </select>
+        </label>
+        <Toggle label="Beep on start/stop/send" value={p.settings.sounds} onChange={(v) => p.onSettings({ ...p.settings, sounds: v })} />
+        <Toggle label="Text-to-speech: read screen changes aloud" value={p.settings.speak} onChange={(v) => p.onSettings({ ...p.settings, speak: v })} />
+        <Toggle
+          label="Use demo sound instead of microphone"
+          value={p.settings.forceDemoAudio}
+          onChange={(v) => p.onSettings({ ...p.settings, forceDemoAudio: v })}
+        />
+      </Section>
+
       <Section title="Home buttons">
         <AppSlotsEditor slots={p.settings.appSlots} onChange={(appSlots) => p.onSettings({ ...p.settings, appSlots })} />
       </Section>
@@ -119,27 +140,6 @@ export function Caregiver(p: Props) {
 
       <Section title={`Contacts (up to ${MAX_CONTACTS})`}>
         <ContactsEditor contacts={p.contacts} onContacts={p.onContacts} onEditPhone={p.onEditPhone} />
-      </Section>
-
-      <Section title="Settings">
-        <label className="cg-field">
-          Button labels
-          <select
-            value={p.settings.labels}
-            onChange={(e) => p.onSettings({ ...p.settings, labels: e.target.value as Settings['labels'] })}
-          >
-            <option value="en">English</option>
-            <option value="it">Italiano</option>
-            <option value="both">English + Italiano</option>
-          </select>
-        </label>
-        <Toggle label="Beep on start/stop/send" value={p.settings.sounds} onChange={(v) => p.onSettings({ ...p.settings, sounds: v })} />
-        <Toggle label="Speak screen changes aloud" value={p.settings.speak} onChange={(v) => p.onSettings({ ...p.settings, speak: v })} />
-        <Toggle
-          label="Use demo sound instead of microphone"
-          value={p.settings.forceDemoAudio}
-          onChange={(v) => p.onSettings({ ...p.settings, forceDemoAudio: v })}
-        />
       </Section>
 
       <Section title="Delete data">

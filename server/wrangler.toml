@@ -8,6 +8,8 @@ compatibility_flags = ["nodejs_compat"]
 ALLOWED_ORIGINS = "https://devalier.github.io,http://localhost:5173,https://localhost:5173"
 CLAUDE_MODEL = "claude-opus-5-5"
 OPENAI_TRANSCRIBE_MODEL = "gpt-4o-transcribe"
+OPENAI_TTS_MODEL = "gpt-4o-mini-tts"
+OPENAI_TTS_VOICE = "sage"
 
 # Secrets (never in this file) — set with:
 #   npx wrangler secret put APP_TOKEN          (long random string; also entered in the app's admin)

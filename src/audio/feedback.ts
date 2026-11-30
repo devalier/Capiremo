@@ -30,15 +30,37 @@ export function beep(kind: 'start' | 'stop' | 'sent') {
   }
 }
 
-export function say(text: string, lang: string) {
+/** Most natural installed voice for a language: Premium/Enhanced (iOS downloadable voices) first. */
+function bestVoice(lang: string): SpeechSynthesisVoice | undefined {
+  const voices = window.speechSynthesis?.getVoices() ?? [];
+  const base = lang.slice(0, 2).toLowerCase();
+  const matching = voices.filter((v) => v.lang.toLowerCase().startsWith(base));
+  const score = (v: SpeechSynthesisVoice) =>
+    (/premium/i.test(v.name) ? 4 : 0) + (/enhanced|siri|natural/i.test(v.name) ? 2 : 0) + (v.lang.toLowerCase() === lang.toLowerCase() ? 1 : 0);
+  return matching.sort((a, b) => score(b) - score(a))[0];
+}
+
+export function say(text: string, lang: string, onEnd?: () => void) {
   try {
     const s = window.speechSynthesis;
-    if (!s) return;
+    if (!s) return onEnd?.();
     s.cancel();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = lang;
+    const v = bestVoice(lang);
+    if (v) u.voice = v;
     u.rate = 0.9;
+    u.onend = () => onEnd?.();
+    u.onerror = () => onEnd?.();
     s.speak(u);
+  } catch {
+    onEnd?.();
+  }
+}
+
+export function stopSaying() {
+  try {
+    window.speechSynthesis?.cancel();
   } catch {
     /* not supported */
   }

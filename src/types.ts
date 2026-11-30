@@ -83,6 +83,10 @@ export interface Message {
   interpretationFeedback: Record<number, InterpretationFeedback>;
   verified: VerifiedCorrection | null;
   playedByRecipient: boolean;
+  /** 1–3 word summary of what the message is about (AI), for the message list. */
+  topic?: string;
+  /** Cached spoken version of the message text (server text-to-speech). */
+  tts?: { text: string; audio: AudioClip };
   /** Outcome of the AI interpretation step (absent on older messages). */
   ai?: { status: 'pending' | 'done' | 'abstained' | 'failed'; note: string; model: string | null };
 }

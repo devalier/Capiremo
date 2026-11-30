@@ -5,11 +5,11 @@ import { defaultSlots, type AppSlot } from '../apps';
 
 export type LabelLanguage = 'en' | 'it' | 'both';
 
-export type AsrEngine = 'off' | 'server' | 'device';
+export type AsrEngine = 'auto' | 'off' | 'server' | 'device';
 export type DeviceModel = 'whisper-base' | 'whisper-small';
 
 export interface AiSettings {
-  /** 'off' = audio only. 'server' = OpenAI via our proxy. 'device' = Whisper running on this phone. */
+  /** 'auto' = server when set up, otherwise on this phone. 'off' = audio only. 'server' = OpenAI via our proxy. 'device' = Whisper on this phone. */
   engine: AsrEngine;
   serverUrl: string;
   /** Family access token for our proxy (not a provider key). */
@@ -31,7 +31,7 @@ export interface Settings {
   appSlots: [AppSlot, AppSlot];
 }
 
-export const defaultAi: AiSettings = { engine: 'off', serverUrl: '', token: '', interpret: true, deviceModel: 'whisper-base' };
+export const defaultAi: AiSettings = { engine: 'auto', serverUrl: '', token: '', interpret: true, deviceModel: 'whisper-base' };
 
 export const defaultSettings: Settings = { labels: 'en', sounds: true, speak: false, forceDemoAudio: false, ai: defaultAi, phrases: null, appSlots: defaultSlots };
 
@@ -181,11 +181,14 @@ export function indexedDbStore(): Store {
       await kvPut(`draft:${slot}`, d);
     },
     async getSettings() {
-      const stored = (await kvGet<Partial<Settings>>('settings')) ?? {};
-      return { ...defaultSettings, ...stored, ai: { ...defaultAi, ...(stored.ai ?? {}) } };
+      const stored = (await kvGet<Partial<Settings> & { version?: number }>('settings')) ?? {};
+      const ai = { ...defaultAi, ...(stored.ai ?? {}) };
+      // v1 stored 'off' as the default without anyone choosing it; v2 makes text automatic.
+      if ((stored.version ?? 1) < 2 && ai.engine === 'off') ai.engine = 'auto';
+      return { ...defaultSettings, ...stored, ai };
     },
     async putSettings(s) {
-      await kvPut('settings', s);
+      await kvPut('settings', { ...s, version: 2 });
     },
     async getContacts() {
       return (await kvGet<Contact[]>('contacts:v2')) ?? defaultContacts;

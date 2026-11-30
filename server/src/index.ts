@@ -1,13 +1,15 @@
 // Capiremo API proxy (Cloudflare Worker). Holds provider keys server-side.
 //   GET  /health      → which services are configured
 //   POST /transcribe  → multipart {file, prompt?} → OpenAI transcription → {text, provider}
-//   POST /interpret   → JSON InterpretInput → Claude → {readings, indeterminate, note, model}
+//   POST /interpret   → JSON InterpretInput → Claude → {readings, indeterminate, note, topic, model}
+//   POST /speak       → JSON {text} → OpenAI text-to-speech → audio/mpeg
 // Every request needs `Authorization: Bearer <APP_TOKEN>`; browsers only from ALLOWED_ORIGINS.
 // Audio and text are not stored or logged here.
 
 import Anthropic from '@anthropic-ai/sdk';
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
-import { InterpretInput, InterpretOutput, SYSTEM_PROMPT, renderExamples, renderTarget, sanitise } from './interpret';
+import { z } from 'zod';
+import { InterpretInput, InterpretOutput, SYSTEM_PROMPT, TOPIC_PROMPT, cleanTopic, renderExamples, renderTarget, sanitise } from './interpret';
 
 export interface Env {
   APP_TOKEN: string;
@@ -16,6 +18,8 @@ export interface Env {
   ALLOWED_ORIGINS?: string;
   CLAUDE_MODEL?: string;
   OPENAI_TRANSCRIBE_MODEL?: string;
+  OPENAI_TTS_MODEL?: string;
+  OPENAI_TTS_VOICE?: string;
 }
 
 const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
@@ -100,6 +104,7 @@ async function interpret(req: Request, env: Env, h: Record<string, string>, clie
   if (!parsed.success) return json({ error: 'bad input' }, 400, h);
   const input = parsed.data;
   const model = env.CLAUDE_MODEL || 'claude-opus-5-5';
+  const plain = input.kind === 'plain';
 
   try {
     const res = await client.beta.messages.parse({
@@ -109,26 +114,50 @@ async function interpret(req: Request, env: Env, h: Record<string, string>, clie
       fallbacks: 'default',
       output_config: { effort: 'medium', format: betaZodOutputFormat(InterpretOutput) },
       cache_control: { type: 'ephemeral' },
-      system: SYSTEM_PROMPT,
+      system: plain ? TOPIC_PROMPT : SYSTEM_PROMPT,
       messages: [
         {
           role: 'user',
-          content: [
-            { type: 'text', text: renderExamples(input) },
-            { type: 'text', text: renderTarget(input) },
-          ],
+          content: plain
+            ? [{ type: 'text', text: `<transcript>\n${input.asrText}\n</transcript>` }]
+            : [
+                { type: 'text', text: renderExamples(input) },
+                { type: 'text', text: renderTarget(input) },
+              ],
         },
       ],
     });
     if (res.stop_reason === 'refusal' || !res.parsed_output) {
-      return json({ readings: [], indeterminate: true, note: 'No suggestion available.', model: res.model }, 200, h);
+      return json({ readings: [], indeterminate: true, note: 'No suggestion available.', topic: '', model: res.model }, 200, h);
     }
+    if (plain) return json({ readings: [], indeterminate: false, note: '', topic: cleanTopic(res.parsed_output.topic), model: res.model }, 200, h);
     return json({ ...sanitise(res.parsed_output), model: res.model }, 200, h);
   } catch (e) {
     if (e instanceof Anthropic.RateLimitError) return json({ error: 'busy, try again' }, 429, h);
     if (e instanceof Anthropic.APIError) return json({ error: `interpretation failed (${e.status ?? 'network'})` }, 502, h);
     throw e;
   }
+}
+
+const SpeakInput = z.object({ text: z.string().trim().min(1).max(1000) });
+
+async function speak(req: Request, env: Env, h: Record<string, string>, fetchImpl: typeof fetch): Promise<Response> {
+  if (!env.OPENAI_API_KEY) return json({ error: 'speech not configured' }, 503, h);
+  const parsed = SpeakInput.safeParse(await req.json().catch(() => null));
+  if (!parsed.success) return json({ error: 'bad input' }, 400, h);
+  const r = await fetchImpl('https://api.openai.com/v1/audio/speech', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: env.OPENAI_TTS_MODEL || 'gpt-4o-mini-tts',
+      voice: env.OPENAI_TTS_VOICE || 'sage',
+      input: parsed.data.text,
+      instructions: 'Speak warmly, clearly and a little slowly, for an older listener. Use the language of the text (English or Italian).',
+      response_format: 'mp3',
+    }),
+  });
+  if (!r.ok) return json({ error: `speech failed (${r.status})` }, 502, h);
+  return new Response(r.body, { status: 200, headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store', ...h } });
 }
 
 export function makeHandler(deps: { fetch?: typeof fetch; anthropic?: (env: Env) => Anthropic } = {}) {
@@ -150,6 +179,7 @@ export function makeHandler(deps: { fetch?: typeof fetch; anthropic?: (env: Env)
             interpret: !!env.ANTHROPIC_API_KEY,
             model: env.CLAUDE_MODEL || 'claude-opus-5-5',
             transcribeModel: env.OPENAI_TRANSCRIBE_MODEL || 'gpt-4o-transcribe',
+            speak: !!env.OPENAI_API_KEY,
           },
           200,
           h,
@@ -157,6 +187,7 @@ export function makeHandler(deps: { fetch?: typeof fetch; anthropic?: (env: Env)
       }
       if (req.method === 'POST' && path === '/transcribe') return await transcribe(req, env, h, fetchImpl);
       if (req.method === 'POST' && path === '/interpret') return await interpret(req, env, h, makeClient(env));
+      if (req.method === 'POST' && path === '/speak') return await speak(req, env, h, fetchImpl);
       return json({ error: 'not found' }, 404, h);
     } catch {
       return json({ error: 'server error' }, 500, h);

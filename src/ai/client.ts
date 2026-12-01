@@ -37,8 +37,15 @@ export function serverReady(ai: AiSettings) {
   return /^https?:\/\//.test(ai.serverUrl) && ai.token.length >= 16;
 }
 
+/** 'auto' means the server when it is set up, otherwise Whisper on this phone. */
+export function effectiveEngine(ai: AiSettings): 'off' | 'server' | 'device' {
+  if (ai.engine === 'auto') return serverReady(ai) ? 'server' : 'device';
+  return ai.engine;
+}
+
 export function asrAvailable(ai: AiSettings) {
-  return ai.engine === 'device' || (ai.engine === 'server' && serverReady(ai));
+  const e = effectiveEngine(ai);
+  return e === 'device' || (e === 'server' && serverReady(ai));
 }
 
 export function interpretAvailable(ai: AiSettings) {
@@ -62,8 +69,9 @@ export async function health(ai: AiSettings): Promise<{ ok: boolean; detail: str
 
 export async function transcribe(ai: AiSettings, audio: AudioClip, prompt: string): Promise<AsrResult> {
   if (audio.demo) return { status: 'unavailable', reason: 'Demo sound — nothing to transcribe.' };
-  if (ai.engine === 'off') return { status: 'unavailable', reason: 'Speech-to-text is off (Admin → AI).' };
-  if (ai.engine === 'device') {
+  const engine = effectiveEngine(ai);
+  if (engine === 'off') return { status: 'unavailable', reason: 'Speech-to-text is off (Admin → AI).' };
+  if (engine === 'device') {
     try {
       const { transcribeOnDevice } = await import('./whisper');
       const text = await transcribeOnDevice(audio, ai.deviceModel);
@@ -91,11 +99,13 @@ export interface InterpretRequest {
   examples: { heard: string; meant: string }[];
   vocabulary: string[];
   contacts: string[];
+  /** 'plain' = topic label only (messages from family). */
+  kind?: 'speaker' | 'plain';
 }
 
 export type InterpretResult =
-  | { status: 'done'; candidates: InterpretationCandidate[]; note: string; model: string }
-  | { status: 'abstained'; note: string; model: string }
+  | { status: 'done'; candidates: InterpretationCandidate[]; note: string; model: string; topic: string }
+  | { status: 'abstained'; note: string; model: string; topic: string }
   | { status: 'failed'; note: string };
 
 export async function interpret(ai: AiSettings, req: InterpretRequest): Promise<InterpretResult> {
@@ -112,7 +122,9 @@ export async function interpret(ai: AiSettings, req: InterpretRequest): Promise<
       indeterminate: boolean;
       note: string;
       model: string;
+      topic?: string;
     };
+    const topic = (j.topic ?? '').trim();
     const now = Date.now();
     const candidates: InterpretationCandidate[] = j.readings.slice(0, 2).map((x) => ({
       text: x.text,
@@ -121,9 +133,26 @@ export async function interpret(ai: AiSettings, req: InterpretRequest): Promise<
       provider: j.model,
       createdAt: now,
     }));
-    if (candidates.length === 0) return { status: 'abstained', note: j.note || 'Meaning unclear.', model: j.model };
-    return { status: 'done', candidates, note: j.note, model: j.model };
+    if (candidates.length === 0) return { status: 'abstained', note: j.note || 'Meaning unclear.', model: j.model, topic };
+    return { status: 'done', candidates, note: j.note, model: j.model, topic };
   } catch (e) {
     return { status: 'failed', note: `Network error (${(e as Error).name}).` };
+  }
+}
+
+/** Natural-voice speech from the server (OpenAI text-to-speech). Null if unavailable. */
+export async function speakOnServer(ai: AiSettings, text: string): Promise<AudioClip | null> {
+  if (!serverReady(ai)) return null;
+  try {
+    const r = await call(ai, '/speak', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: text.slice(0, 1000) }),
+    });
+    if (!r.ok) return null;
+    const data = await r.arrayBuffer();
+    return { data, mimeType: r.headers.get('Content-Type') || 'audio/mpeg', durationMs: 0, demo: false };
+  } catch {
+    return null;
   }
 }

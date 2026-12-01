@@ -121,6 +121,7 @@ describe('/interpret', () => {
           ],
           indeterminate: false,
           note: '',
+          topic: 'Greeting Paul',
         },
         cap,
       ),
@@ -133,6 +134,7 @@ describe('/interpret', () => {
       { text: 'third', uncertainty_notes: [] },
     ]);
     expect(out.model).toBe('claude-opus-5-5');
+    expect(out.topic).toBe('Greeting Paul');
     expect(cap.body.model).toBe('claude-opus-5-5');
     expect(cap.body.fallbacks).toBe('default');
     expect(cap.headers!.get('anthropic-beta')).toContain('server-side-fallback-2026-07-01');
@@ -155,9 +157,53 @@ describe('/interpret', () => {
 
 describe('interpret helpers', () => {
   it('sanitise caps at two, drops empties, forces indeterminate when none', () => {
-    expect(sanitise({ readings: [], indeterminate: false, note: ' x ' })).toEqual({ readings: [], indeterminate: true, note: 'x' });
+    expect(sanitise({ readings: [], indeterminate: false, note: ' x ', topic: '"Lunch on Sunday today."' })).toEqual({
+      readings: [],
+      indeterminate: true,
+      note: 'x',
+      topic: 'Lunch on Sunday',
+    });
   });
   it('renders no-examples case', () => {
-    expect(renderExamples({ asrText: 'a', examples: [], vocabulary: [], contacts: [] })).toContain('No confirmed examples yet.');
+    expect(renderExamples({ asrText: 'a', examples: [], vocabulary: [], contacts: [], kind: 'speaker' })).toContain('No confirmed examples yet.');
+  });
+});
+
+describe('topic-only (plain) mode', () => {
+  it('uses the topic prompt, no speaker examples, returns topic only', async () => {
+    const cap: { body?: any } = {};
+    const handle = makeHandler({
+      anthropic: claudeReply({ readings: [{ text: 'ignored', uncertainty_notes: [] }], indeterminate: false, note: 'x', topic: 'Pranzo di domenica!' }, cap),
+    });
+    const body = { asrText: 'Ciao papà, domenica pranziamo insieme', examples: [{ heard: 'a', meant: 'b' }], kind: 'plain' };
+    const r = await handle(req('/interpret', { method: 'POST', body: JSON.stringify(body) }), env);
+    expect(await r.json()).toMatchObject({ readings: [], topic: 'Pranzo di domenica' });
+    const userText = cap.body.messages[0].content.map((c: any) => c.text).join('\n');
+    expect(userText).not.toContain('speaker_profile');
+    expect(cap.body.system).toContain('label short family voice messages');
+  });
+});
+
+describe('/speak', () => {
+  it('sends text to OpenAI TTS and streams mp3 back', async () => {
+    let sent: any = null;
+    const handle = makeHandler({
+      fetch: async (url, init) => {
+        expect(String(url)).toBe('https://api.openai.com/v1/audio/speech');
+        sent = JSON.parse(String(init?.body));
+        return new Response(new Uint8Array([0xff, 0xfb, 1, 2]), { headers: { 'content-type': 'audio/mpeg' } });
+      },
+    });
+    const r = await handle(req('/speak', { method: 'POST', body: JSON.stringify({ text: 'Ciao Paul, come stai?' }) }), env);
+    expect(r.status).toBe(200);
+    expect(r.headers.get('Content-Type')).toBe('audio/mpeg');
+    expect(new Uint8Array(await r.arrayBuffer())).toEqual(new Uint8Array([0xff, 0xfb, 1, 2]));
+    expect(sent).toMatchObject({ model: 'gpt-4o-mini-tts', input: 'Ciao Paul, come stai?', response_format: 'mp3' });
+  });
+  it('rejects empty / oversized text and needs a token', async () => {
+    const handle = makeHandler({ fetch: async () => new Response('x') });
+    expect((await handle(req('/speak', { method: 'POST', body: JSON.stringify({ text: '  ' }) }), env)).status).toBe(400);
+    expect((await handle(req('/speak', { method: 'POST', body: JSON.stringify({ text: 'a'.repeat(1001) }) }), env)).status).toBe(400);
+    expect((await handle(req('/speak', { method: 'POST', token: null, body: '{}' }), env)).status).toBe(401);
   });
 });

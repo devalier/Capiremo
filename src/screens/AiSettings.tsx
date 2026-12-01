@@ -30,12 +30,13 @@ export function AiSettings({ ai, onChange }: { ai: Ai; onChange: (ai: Ai) => voi
       <label className="cg-field">
         Speech-to-text
         <select value={ai.engine} onChange={(e) => onChange({ ...ai, engine: e.target.value as AsrEngine })} aria-label="Speech-to-text engine">
+          <option value="auto">Automatic (server if set up, else this phone)</option>
           <option value="off">Off — audio only</option>
           <option value="server">Server (OpenAI)</option>
           <option value="device">On this phone (Whisper)</option>
         </select>
       </label>
-      {ai.engine === 'device' && (
+      {(ai.engine === 'device' || (ai.engine === 'auto' && !serverReady(ai))) && (
         <div className="cg-col">
           <label className="cg-field">
             Model

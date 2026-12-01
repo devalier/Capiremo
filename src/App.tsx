@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { say } from './audio/feedback';
+import { say, stopSaying } from './audio/feedback';
 import { usePlayer } from './audio/usePlayer';
 import { Big, Icon } from './components/ui';
 import { makeT, speechLang } from './i18n';
@@ -11,7 +11,8 @@ import { Person } from './screens/Person';
 import { PhoneSetup } from './screens/PhoneSetup';
 import { Talk } from './screens/Talk';
 import { Train } from './screens/Train';
-import { asrAvailable } from './ai/client';
+import { asrAvailable, serverReady, speakOnServer } from './ai/client';
+import { configKey, needsProcessing, spokenText } from './ai/messageText';
 import { recoverInterrupted, useAi } from './ai/useAi';
 import { draftAtRisk } from './state/flow';
 import { conversation, unplayedFrom } from './state/messages';
@@ -76,9 +77,6 @@ export function App({ services }: { services: Services }) {
     forceDemo: settings.forceDemoAudio,
     sounds: settings.sounds,
     onMessage: upsertMessage,
-    afterSend: (m) => {
-      if (asrAvailable(settings.ai)) void aiRef.current.processMessage(m);
-    },
   });
   const view: View = rawView.name === 'talk' && flow.kind === 'idle' ? { name: 'home' } : rawView;
 
@@ -87,6 +85,52 @@ export function App({ services }: { services: Services }) {
   aiRef.current = aiTools;
 
   const player = usePlayer();
+  const [synthSpeaking, setSynthSpeaking] = useState<string | null>(null);
+
+  // Automatic text: work through messages that still need a transcript or topic, one at a time.
+  const queueBusy = useRef(false);
+  const attempted = useRef(new Set<string>()); // message id + configuration already tried
+  useEffect(() => {
+    if (queueBusy.current) return;
+    const key = configKey(settings.ai);
+    const next = messages.find((m) => needsProcessing(m, settings.ai) && !attempted.current.has(`${m.id}|${key}`));
+    if (!next) return;
+    attempted.current.add(`${next.id}|${key}`);
+    queueBusy.current = true;
+    void aiRef.current.processMessage(next).finally(() => {
+      queueBusy.current = false;
+      setMessages((prev) => [...prev]); // re-run this effect for the next message
+    });
+  }, [messages, settings.ai]);
+
+  /** SPEAK: read the message text aloud — natural server voice if available, else the phone's best voice. */
+  function speakMessage(m: Message) {
+    const id = `${m.id}:tts`;
+    if (player.playing === id || synthSpeaking === id) {
+      player.stop();
+      stopSaying();
+      setSynthSpeaking(null);
+      return;
+    }
+    const s = spokenText(m);
+    if (!s) return;
+    stopSaying();
+    setSynthSpeaking(null);
+    if (m.tts && m.tts.text === s.text) return player.play(id, m.tts.audio);
+    const phoneVoice = () => {
+      player.stop();
+      setSynthSpeaking(id);
+      say(s.text, s.lang === 'it' ? 'it-IT' : 'en-GB', () => setSynthSpeaking((cur) => (cur === id ? null : cur)));
+    };
+    if (!serverReady(settings.ai)) return phoneVoice();
+    player.prime(id); // keep iOS's permission to play while we fetch the voice
+    void speakOnServer(settings.ai, s.text).then((clip) => {
+      if (!clip) return phoneVoice();
+      const latest = messagesRef.current.find((x) => x.id === m.id) ?? m;
+      saveMessage({ ...latest, tts: { text: s.text, audio: clip } });
+      player.play(id, clip);
+    });
+  }
   const contactOf = useCallback(
     (id: string) => contacts.find((c) => c.id === id) ?? { id, name: id, photo: null, order: 99, phone: null, country: null },
     [contacts],
@@ -286,7 +330,9 @@ export function App({ services }: { services: Services }) {
         playing={player.playing}
         playFailed={player.failed}
         canTranscribe={asrAvailable(settings.ai)}
+        speaking={synthSpeaking ?? player.playing}
         onPlay={playMessage}
+        onSpeak={speakMessage}
         onTranscribe={(m) => void aiTools.processMessage(m)}
       />
     );

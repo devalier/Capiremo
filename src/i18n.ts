@@ -69,6 +69,8 @@ const strings = {
   couldNotOpen: { en: 'Could not open {name}', it: 'Impossibile aprire {name}' },
   openWebsite: { en: 'OPEN WEBSITE', it: 'APRI IL SITO' },
   ok: { en: 'OK', it: 'OK' },
+  speak: { en: 'SPEAK', it: 'LEGGI' },
+  voiceMessage: { en: 'Voice message', it: 'Messaggio vocale' },
   showText: { en: 'TEXT', it: 'TESTO' },
   hideText: { en: 'HIDE TEXT', it: 'NASCONDI' },
   transcribe: { en: 'MAKE TEXT', it: 'CREA TESTO' },

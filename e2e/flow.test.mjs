@@ -176,6 +176,10 @@ test('microphone denied → clear message → demo fallback', async () => {
 
 test('caregiver: gate, simulated reply, recipient layers', async () => {
   const { ctx, page } = await phone();
+  await openAdmin(page);
+  await page.getByLabel('Speech-to-text engine').selectOption('off');
+  await btn(page, 'Done').click();
+  await page.reload(); // re-lock admin so the gate is tested below
   await record(page, 800);
   await btn(page, 'SEND').click();
   await page.getByText('Sent to Paul').waitFor();
@@ -298,11 +302,20 @@ test('default contacts; keypad with country selector; caregiver renames and chan
 
 // ---------- AI: mocked Capiremo server ----------
 const API = 'https://api.capiremo.test';
+// 0.5 s of silence, playable in Chromium, stands in for server speech.
+const SPEECH_WAV = (() => {
+  const n = 8000, b = new ArrayBuffer(44 + n * 2), v = new DataView(b);
+  const w = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt '); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 16000, true); v.setUint32(28, 32000, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
+  return new Uint8Array(b);
+})();
 const TOKEN = 'family-token-0123456789';
 
 /** Fake server: records requests; transcription always returns "chow pole come sty". */
 async function mockServer(ctx, { interpretReply } = {}) {
-  const log = { transcribe: [], interpret: [] };
+  const log = { transcribe: [], interpret: [], speak: [] };
   await ctx.route(`${API}/**`, async (route) => {
     const req = route.request();
     const path = new globalThis.URL(req.url()).pathname;
@@ -319,12 +332,21 @@ async function mockServer(ctx, { interpretReply } = {}) {
     if (path === '/interpret') {
       const input = JSON.parse(req.postData());
       log.interpret.push(input);
-      const reply = interpretReply?.(input) ?? {
-        readings: [{ text: 'Ciao Paul, come stai?', uncertainty_notes: ['"sty" could be "stai"'] }],
-        indeterminate: false,
-        note: '',
-      };
+      const reply =
+        interpretReply?.(input) ??
+        (input.kind === 'plain'
+          ? { readings: [], indeterminate: false, note: '', topic: 'Sunday lunch' }
+          : {
+              readings: [{ text: 'Ciao Paul, come stai?', uncertainty_notes: ['"sty" could be "stai"'] }],
+              indeterminate: false,
+              note: '',
+              topic: 'Greeting Paul',
+            });
       return route.fulfill({ headers, body: JSON.stringify({ ...reply, model: 'claude-opus-5-5' }) });
+    }
+    if (path === '/speak') {
+      log.speak.push(JSON.parse(req.postData()).text);
+      return route.fulfill({ headers: { ...headers, 'Content-Type': 'audio/wav' }, body: Buffer.from(SPEECH_WAV) });
     }
     return route.fulfill({ status: 404, headers, body: '{}' });
   });
@@ -404,6 +426,9 @@ test('AI abstains → says it is unsure, keeps the raw transcript', async () => 
 
 test('speech-to-text off: message has no text, offers nothing to transcribe', async () => {
   const { ctx, page } = await phone();
+  await openAdmin(page);
+  await page.getByLabel('Speech-to-text engine').selectOption('off');
+  await btn(page, 'Done').click();
   await record(page, 800);
   await btn(page, 'SEND').click();
   await btn(page, 'MESSAGES').click();
@@ -541,5 +566,72 @@ test('admin: caregiver chooses apps and labels for the bottom two buttons', asyn
   await page.getByRole('button', { name: 'RaiPlay', exact: true }).click();
   assert.deepEqual(await launched(page), ['youtube://', 'https://www.raiplay.it/']);
   assert.equal(await page.getByRole('button', { name: 'Netflix', exact: true }).count(), 0);
+  await ctx.close();
+});
+
+test('admin: text-to-speech toggle is near the top of Admin', async () => {
+  const { ctx, page } = await phone();
+  await page.getByRole('button', { name: 'Admin', exact: true }).click();
+  await page.getByLabel('Code').fill('2468');
+  const tts = page.getByLabel('Text-to-speech: read screen changes aloud');
+  const box = await tts.boundingBox();
+  assert.ok(box && box.y + box.height <= 844, 'visible without scrolling');
+  await tts.check();
+  await btn(page, 'Done').click();
+  await page.reload();
+  await page.getByRole('button', { name: 'Admin', exact: true }).click();
+  await page.getByLabel('Code').fill('2468');
+  assert.ok(await page.getByLabel('Text-to-speech: read screen changes aloud').isChecked(), 'persists');
+  await page.screenshot({ path: `${SHOTS}admin-top.png` });
+  await ctx.close();
+});
+
+test('message list: topic label over PLAY / TEXT / SPEAK; everything automatic', async () => {
+  const { ctx, page, errors } = await phone();
+  const log = await mockServer(ctx);
+  // A reply from Paul arrives before the server is set up…
+  await openAdmin(page);
+  await page.getByLabel('Speech-to-text engine').selectOption('off');
+  await btn(page, 'Record reply').click();
+  await page.waitForTimeout(700);
+  await btn(page, 'Stop and save').click();
+  // …then the server is configured: no further taps on any message
+  await page.getByLabel('Speech-to-text engine').selectOption('auto');
+  await page.getByLabel('Server address').fill(API);
+  await page.getByLabel('Access token').fill(TOKEN);
+  await btn(page, 'Save server').click();
+  await btn(page, 'Done').click();
+
+  await record(page, 800);
+  await btn(page, 'SEND').click();
+  await btn(page, 'MESSAGES').click();
+
+  const topics = page.getByTestId('msg-topic');
+  await page.getByText('Greeting Paul').waitFor(); // his message: interpreted + topic
+  await page.getByText('Sunday lunch').waitFor(); // Paul's earlier reply: transcribed + topic, automatically
+  assert.equal(await topics.count(), 2);
+  assert.equal(log.transcribe.length, 2);
+  assert.deepEqual(log.interpret.map((i) => i.kind).sort(), ['plain', 'speaker']);
+
+  // Three buttons under each label, same size
+  const mine = page.locator('.msg.mine');
+  const sizes = await mine.locator('.act').evaluateAll((els) => els.map((e) => e.getBoundingClientRect()));
+  assert.equal(sizes.length, 3);
+  assert.ok(sizes.every((r) => r.height >= 88 && Math.abs(r.width - sizes[0].width) < 2), 'three equal big buttons');
+  await page.screenshot({ path: `${SHOTS}message-row.png` });
+
+  // SPEAK reads the AI reading, flagged as a guess, with the server voice; cached after first use
+  await btn(page, 'SPEAK: You').click();
+  await page.waitForFunction(() => document.querySelector('.msg.mine .act.speak.on'));
+  assert.deepEqual(log.speak, ['Forse: Ciao Paul, come stai?']); // Italian reading → Italian 'maybe'
+  await page.waitForFunction(() => !document.querySelector('.msg.mine .act.speak.on'), null, { timeout: 5000 });
+  await btn(page, 'SPEAK: You').click();
+  await page.waitForTimeout(300);
+  assert.equal(log.speak.length, 1, 'cached speech reused');
+
+  // TEXT still shows the separate layers
+  await btn(page, 'TEXT: You').click();
+  await page.getByText('Machine heard').waitFor();
+  assert.deepEqual(errors, []);
   await ctx.close();
 });

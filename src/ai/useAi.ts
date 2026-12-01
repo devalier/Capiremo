@@ -6,7 +6,7 @@ import { withAsr, withInterpretations } from '../state/messages';
 import type { Settings } from '../storage/store';
 import type { AsrResult, AudioClip, Contact, Message, TrainingExample } from '../types';
 import { SPEAKER_ID } from '../types';
-import { interpret, interpretAvailable, transcribe, type InterpretResult } from './client';
+import { interpret, interpretAvailable, serverReady, transcribe, type InterpretResult } from './client';
 import { learningPairs, recogniserPrompt, selectExamples } from './learning';
 
 interface Deps {
@@ -25,12 +25,13 @@ export function useAi({ settings, contacts, vocabulary, training, messages, save
   const running = useRef(new Set<string>());
 
   const runInterpret = useCallback(
-    (asrText: string, excludeId?: string): Promise<InterpretResult> =>
+    (asrText: string, excludeId?: string, kind: 'speaker' | 'plain' = 'speaker'): Promise<InterpretResult> =>
       interpret(ai, {
         asrText,
-        examples: selectExamples(pairs, excludeId),
-        vocabulary: vocabulary.slice(0, 150),
+        examples: kind === 'plain' ? [] : selectExamples(pairs, excludeId),
+        vocabulary: kind === 'plain' ? [] : vocabulary.slice(0, 150),
         contacts: contacts.map((c) => c.name).filter(Boolean),
+        kind,
       }),
     [ai, pairs, vocabulary, contacts],
   );
@@ -42,24 +43,34 @@ export function useAi({ settings, contacts, vocabulary, training, messages, save
     [ai, prompt, contacts, vocabulary, pairs],
   );
 
-  /** Transcribe a message and, for the speaker's own messages, ask for an interpretation. */
+  /**
+   * Transcribe (if not yet) and then: the speaker's own messages get an interpretation and a topic;
+   * messages from family get a topic only. Runs automatically; also used by MAKE TEXT.
+   */
   const processMessage = useCallback(
     async (m: Message) => {
       if (running.current.has(m.id)) return;
       running.current.add(m.id);
       try {
-        let msg = withAsr(m, { status: 'pending' });
-        saveMessage(msg);
-        const asr = await runTranscribe(m.audio);
-        msg = withAsr(msg, asr);
-        const wantsAi = m.senderId === SPEAKER_ID && asr.status === 'done' && asr.text.trim() && interpretAvailable(ai);
-        if (wantsAi) {
+        let msg = m;
+        let asr = m.asr;
+        if (asr.status !== 'done') {
+          msg = withAsr(m, { status: 'pending' });
+          saveMessage(msg);
+          asr = await runTranscribe(m.audio);
+          msg = withAsr(msg, asr);
+        }
+        const text = asr.status === 'done' ? asr.text.trim() : '';
+        const speaker = m.senderId === SPEAKER_ID;
+        if (text && serverReady(ai) && (speaker ? interpretAvailable(ai) : true)) {
           msg = { ...msg, ai: { status: 'pending', note: '', model: null } };
           saveMessage(msg);
-          const r = await runInterpret((asr as { text: string }).text, m.id);
-          if (r.status === 'done') msg = { ...withInterpretations(msg, r.candidates), ai: { status: 'done', note: r.note, model: r.model } };
-          else if (r.status === 'abstained') msg = { ...withInterpretations(msg, []), ai: { status: 'abstained', note: r.note, model: r.model } };
-          else msg = { ...msg, ai: { status: 'failed', note: r.note, model: null } };
+          const r = await runInterpret(text, m.id, speaker ? 'speaker' : 'plain');
+          if (r.status === 'failed') msg = { ...msg, ai: { status: 'failed', note: r.note, model: null } };
+          else if (!speaker) msg = { ...msg, topic: r.topic || undefined, ai: undefined };
+          else if (r.status === 'done')
+            msg = { ...withInterpretations(msg, r.candidates), topic: r.topic || undefined, ai: { status: 'done', note: r.note, model: r.model } };
+          else msg = { ...withInterpretations(msg, []), topic: r.topic || undefined, ai: { status: 'abstained', note: r.note, model: r.model } };
         }
         saveMessage(msg);
       } finally {
